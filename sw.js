@@ -1,4 +1,4 @@
-const CACHE_NAME = 'vn-travel-helper-v1';
+const CACHE_NAME = 'vn-travel-helper-v2';
 
 const APP_SHELL_ASSETS = [
   './',
@@ -8,6 +8,11 @@ const APP_SHELL_ASSETS = [
   './manifest.json',
   './icon.svg'
 ];
+
+const NETWORK_ONLY_HOSTS = new Set([
+  'open.er-api.com',
+  'cdn.jsdelivr.net'
+]);
 
 self.addEventListener('install', (event) => {
   event.waitUntil(
@@ -34,8 +39,17 @@ self.addEventListener('fetch', (event) => {
   if (request.method !== 'GET') return;
 
   const url = new URL(request.url);
+
+  // External exchange-rate APIs: strictly Network Only (never cached)
+  if (NETWORK_ONLY_HOSTS.has(url.hostname)) {
+    event.respondWith(fetch(request, { cache: 'no-store' }));
+    return;
+  }
+
+  // Do not cache other cross-origin requests
   if (url.origin !== self.location.origin) return;
 
+  // App shell: Cache First
   event.respondWith(
     caches.match(request).then((cachedResponse) => {
       if (cachedResponse) {

@@ -4,6 +4,9 @@
   const STORAGE_KEY = 'vn_travel_helper_v1';
   const DEFAULT_RATE = 5.5;
   const MAX_DIGITS = 12;
+  const RATE_API_PRIMARY = 'https://open.er-api.com/v6/latest/VND';
+  const RATE_API_FALLBACK = 'https://cdn.jsdelivr.net/npm/@fawazahmed0/currency-api@latest/v1/currencies/vnd.json';
+  const RATE_FETCH_TIMEOUT_MS = 6500;
 
   const BUILTIN_PHRASES = [
     // 식당
@@ -107,10 +110,16 @@
   let selectedPhraseCategory = '식당';
   let editingPlaceId = null;
   let toastTimer = null;
+  let isFetchingRate = false;
+  let rateOfflineNotice = false;
+  let rateRequestSeq = 0;
 
   function getDefaultState() {
     return {
       rate: DEFAULT_RATE,
+      rateAutoUpdate: true,
+      rateUpdatedAt: null,
+      rateSource: 'default',
       cashBudget: null,
       expenses: [],
       customPhrases: [],
@@ -126,6 +135,10 @@
       const parsed = JSON.parse(raw);
       return {
         rate: typeof parsed.rate === 'number' && parsed.rate > 0 ? parsed.rate : DEFAULT_RATE,
+        rateAutoUpdate: typeof parsed.rateAutoUpdate === 'boolean' ? parsed.rateAutoUpdate : true,
+        rateUpdatedAt: typeof parsed.rateUpdatedAt === 'number' ? parsed.rateUpdatedAt : null,
+        rateSource:
+          parsed.rateSource === 'live' || parsed.rateSource === 'manual' ? parsed.rateSource : 'default',
         cashBudget: typeof parsed.cashBudget === 'number' && parsed.cashBudget >= 0 ? parsed.cashBudget : null,
         expenses: Array.isArray(parsed.expenses) ? parsed.expenses : [],
         customPhrases: Array.isArray(parsed.customPhrases) ? parsed.customPhrases : [],
@@ -161,6 +174,9 @@
   }
 
   function formatRate(rate) {
+    if (Math.abs(rate * 100 - Math.round(rate * 100)) < 1e-6) {
+      return rate.toFixed(2);
+    }
     return Number(rate.toFixed(4)).toString();
   }
 
@@ -215,7 +231,11 @@
 
     // Tab 1: Exchange
     btnEditRate: document.getElementById('btn-edit-rate'),
+    rateDot: document.getElementById('rate-dot'),
     rateDisplay: document.getElementById('rate-display'),
+    btnRefreshRate: document.getElementById('btn-refresh-rate'),
+    rateStatusText: document.getElementById('rate-status-text'),
+    toggleAutoRate: document.getElementById('toggle-auto-rate'),
     dirFromBadge: document.getElementById('dir-from-badge'),
     dirToBadge: document.getElementById('dir-to-badge'),
     btnToggleDirection: document.getElementById('btn-toggle-direction'),
@@ -383,6 +403,116 @@
   // ==================== TAB 1: 환율 계산기 ====================
   function renderRateDisplay() {
     els.rateDisplay.textContent = `100동 = ${formatRate(state.rate)}원`;
+    els.toggleAutoRate.checked = state.rateAutoUpdate;
+    els.btnRefreshRate.classList.toggle('is-loading', isFetchingRate);
+    els.btnRefreshRate.disabled = isFetchingRate;
+
+    els.rateDot.classList.remove('is-offline', 'is-manual');
+    els.rateStatusText.classList.remove('is-offline', 'is-manual');
+
+    if (isFetchingRate) {
+      els.rateStatusText.textContent = '최신 환율 불러오는 중...';
+    } else if (rateOfflineNotice) {
+      els.rateStatusText.textContent = '오프라인(저장된 환율)';
+      els.rateDot.classList.add('is-offline');
+      els.rateStatusText.classList.add('is-offline');
+    } else if (!state.rateAutoUpdate) {
+      els.rateStatusText.textContent =
+        state.rateSource === 'live' && state.rateUpdatedAt
+          ? `수동 고정 · ${formatTimestamp(state.rateUpdatedAt)} 기준`
+          : '수동 고정 모드';
+      els.rateDot.classList.add('is-manual');
+      els.rateStatusText.classList.add('is-manual');
+    } else if (state.rateUpdatedAt) {
+      els.rateStatusText.textContent = `${formatTimestamp(state.rateUpdatedAt)} 기준`;
+    } else {
+      els.rateStatusText.textContent = '기본 환율 (자동 갱신)';
+    }
+  }
+
+  async function fetchJsonWithTimeout(url, timeoutMs) {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), timeoutMs);
+    try {
+      const response = await fetch(url, {
+        cache: 'no-store',
+        signal: controller.signal
+      });
+      if (!response.ok) {
+        throw new Error(`HTTP ${response.status}`);
+      }
+      return await response.json();
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async function fetchLiveVndToKrw100() {
+    // 1순위: open.er-api.com
+    try {
+      const primaryData = await fetchJsonWithTimeout(RATE_API_PRIMARY, RATE_FETCH_TIMEOUT_MS);
+      const krwPerVnd = primaryData && primaryData.rates && primaryData.rates.KRW;
+      if (typeof krwPerVnd === 'number' && Number.isFinite(krwPerVnd) && krwPerVnd > 0) {
+        return Number((krwPerVnd * 100).toFixed(2));
+      }
+    } catch {
+      // Fall through to secondary API
+    }
+
+    // 2순위: fawazahmed0 currency-api (jsDelivr)
+    const fallbackData = await fetchJsonWithTimeout(RATE_API_FALLBACK, RATE_FETCH_TIMEOUT_MS);
+    const fallbackKrw = fallbackData && fallbackData.vnd && fallbackData.vnd.krw;
+    if (typeof fallbackKrw === 'number' && Number.isFinite(fallbackKrw) && fallbackKrw > 0) {
+      return Number((fallbackKrw * 100).toFixed(2));
+    }
+
+    throw new Error('Invalid exchange rate response');
+  }
+
+  async function refreshLiveRate({ manualTrigger = false } = {}) {
+    if (isFetchingRate) return false;
+
+    if (!navigator.onLine) {
+      rateOfflineNotice = true;
+      renderRateDisplay();
+      return false;
+    }
+
+    const requestSeq = ++rateRequestSeq;
+    isFetchingRate = true;
+    rateOfflineNotice = false;
+    renderRateDisplay();
+
+    try {
+      const nextRate = await fetchLiveVndToKrw100();
+
+      // Guard against overwriting a rate that was manually changed while fetch was in flight
+      if (requestSeq !== rateRequestSeq || (!manualTrigger && !state.rateAutoUpdate)) {
+        return false;
+      }
+
+      state.rate = nextRate;
+      state.rateUpdatedAt = Date.now();
+      state.rateSource = 'live';
+      rateOfflineNotice = false;
+      saveState();
+
+      renderCalculator();
+      renderBudgetTab();
+      if (manualTrigger) {
+        showToast(`최신 환율 적용 (100동 = ${formatRate(state.rate)}원)`);
+      }
+      return true;
+    } catch {
+      // Silently keep saved rate (or default 5.5) with no error alert
+      if (requestSeq === rateRequestSeq) {
+        rateOfflineNotice = true;
+      }
+      return false;
+    } finally {
+      isFetchingRate = false;
+      renderRateDisplay();
+    }
   }
 
   function renderCalculator() {
@@ -467,6 +597,28 @@
     });
   });
 
+  // Rate Refresh & Auto-Update Toggle
+  els.btnRefreshRate.addEventListener('click', () => {
+    refreshLiveRate({ manualTrigger: true });
+  });
+
+  els.toggleAutoRate.addEventListener('change', () => {
+    const enabled = els.toggleAutoRate.checked;
+    state.rateAutoUpdate = enabled;
+    rateOfflineNotice = false;
+
+    if (!enabled) {
+      rateRequestSeq += 1;
+      saveState();
+      renderRateDisplay();
+      showToast('자동 갱신 꺼짐 · 수동 고정 모드');
+    } else {
+      saveState();
+      renderRateDisplay();
+      refreshLiveRate({ manualTrigger: false });
+    }
+  });
+
   // Rate Modal
   els.btnEditRate.addEventListener('click', () => {
     els.rateCurrentInfo.textContent = `현재 설정: 100동 = ${formatRate(state.rate)}원`;
@@ -485,13 +637,18 @@
       return;
     }
 
+    // 수동 수정 시 자동 갱신 OFF(수동 고정 모드)로 전환하여 이후 온라인 복귀에도 덮어쓰기 방지
+    rateRequestSeq += 1;
     state.rate = parsed;
+    state.rateAutoUpdate = false;
+    state.rateSource = 'manual';
+    rateOfflineNotice = false;
     saveState();
     renderRateDisplay();
     renderCalculator();
     renderBudgetTab();
     closeModal(els.modalRate);
-    showToast(`기준 환율이 100동 = ${formatRate(state.rate)}원으로 저장되었습니다`);
+    showToast(`수동 고정 환율 적용 (100동 = ${formatRate(state.rate)}원)`);
   });
 
   // Open Expense Modal directly from Calculator
@@ -1030,12 +1187,20 @@
 
   window.addEventListener('online', () => {
     updateOnlineStatus();
-    showToast('온라인에 다시 연결되었습니다');
+    if (state.rateAutoUpdate) {
+      refreshLiveRate({ manualTrigger: false });
+    } else {
+      rateOfflineNotice = false;
+      renderRateDisplay();
+    }
   });
 
   window.addEventListener('offline', () => {
     updateOnlineStatus();
-    showToast('오프라인 모드로 동작 중입니다');
+    if (state.rateAutoUpdate) {
+      rateOfflineNotice = true;
+      renderRateDisplay();
+    }
   });
 
   if ('serviceWorker' in navigator) {
@@ -1053,4 +1218,8 @@
   renderBudgetTab();
   renderPhrasesTab();
   renderPlacesTab();
+
+  if (state.rateAutoUpdate) {
+    refreshLiveRate({ manualTrigger: false });
+  }
 })();

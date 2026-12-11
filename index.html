@@ -32,15 +32,31 @@
     <main class="app-main">
       <!-- ==================== TAB 1: 환율 계산기 ==================== -->
       <section id="tab-exchange" class="tab-panel is-active" role="tabpanel" aria-labelledby="nav-btn-exchange">
-        <!-- 기준 환율 설정 바 -->
-        <button type="button" id="btn-edit-rate" class="rate-bar" aria-label="기준 환율 수정">
-          <span class="rate-bar-left">
-            <span class="rate-dot" aria-hidden="true"></span>
-            <span class="rate-label">기준 환율</span>
-            <strong id="rate-display" class="rate-value">100동 = 5.5원</strong>
-          </span>
-          <span class="rate-edit-pill">수정</span>
-        </button>
+        <!-- 기준 환율 설정 & 실시간 갱신 바 -->
+        <div class="rate-panel">
+          <div class="rate-panel-top">
+            <button type="button" id="btn-edit-rate" class="rate-edit-trigger" aria-label="기준 환율 직접 수정">
+              <span id="rate-dot" class="rate-dot" aria-hidden="true"></span>
+              <span class="rate-label">기준 환율</span>
+              <strong id="rate-display" class="rate-value">100동 = 5.50원</strong>
+              <span class="rate-edit-pill">수정</span>
+            </button>
+            <button type="button" id="btn-refresh-rate" class="rate-refresh-btn" aria-label="최신 환율 새로고침" title="최신 환율 새로고침">
+              <svg viewBox="0 0 24 24" width="17" height="17" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"/>
+                <path d="M21 3v6h-6"/>
+              </svg>
+            </button>
+          </div>
+          <div class="rate-panel-meta">
+            <span id="rate-status-text" class="rate-status-text" aria-live="polite">저장된 환율</span>
+            <label class="auto-rate-toggle" for="toggle-auto-rate">
+              <span class="auto-rate-label">자동 갱신</span>
+              <input type="checkbox" id="toggle-auto-rate" class="switch-input" checked>
+              <span class="switch-track" aria-hidden="true"></span>
+            </label>
+          </div>
+        </div>
 
         <!-- 계산기 메인 카드 -->
         <div class="calc-card">
@@ -290,7 +306,7 @@
             >
             <span class="input-unit-text">원</span>
           </div>
-          <p class="field-hint">소수점 입력 가능 (예: 5.45, 5.5, 5.6)</p>
+          <p class="field-hint">소수점 입력 가능 (예: 5.45, 5.5) · 직접 수정 시 자동 갱신이 꺼지고 수동 고정됩니다.</p>
         </div>
         <div class="modal-actions">
           <button type="button" class="btn-secondary" data-close-modal="modal-rate">취소</button>
